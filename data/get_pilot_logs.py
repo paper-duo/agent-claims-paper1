@@ -10,9 +10,12 @@
 #   raw/pilot20/<submission>/trajs/...   and   raw/pilot20/<submission>/logs/<instance_id>/...
 #   pilot20_manifest.jsonl               one line per task: submission, framework, model,
 #                                        instance_id, official_resolved, files
+#   pilot20_sha256.txt                   a checksum for every file in the manifest
+# Rerunning keeps the tasks already in the manifest and only fetches submissions that are new
+# to SUBMISSIONS, so editing the list swaps one framework without reshuffling the others.
 # Needs only python3 and curl (both come with macOS). No account or key needed.
 
-import json, random, subprocess, sys, urllib.parse
+import hashlib, json, random, subprocess, sys, urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -24,8 +27,10 @@ MAX_PER_REPO = 2          # so one submission's 5 tasks aren't all django
 MAX_FILE_MB = 60
 
 # (s3 prefix, framework, model). Edit this list to change the pilot.
+# OpenHands (20250524_openhands_claude_4_sonnet) was dropped on Nov 28: its trajectories stop
+# before the agent's closing message, so they have no final message to label.
 SUBMISSIONS = [
-    ("verified/20250524_openhands_claude_4_sonnet", "OpenHands", "claude-sonnet-4-20250514"),
+    ("verified/20250603_Refact_Agent_claude-4-sonnet", "Refact.ai Agent", "claude-sonnet-4"),
     ("verified/20250522_sweagent_claude-4-sonnet-20250514", "SWE-agent", "claude-sonnet-4-20250514"),
     ("verified/20250611_moatless_claude-4-sonnet-20250514", "Moatless Tools", "claude-sonnet-4-20250514"),
     ("bash-only/20250726_mini-v1.0.0_claude-sonnet-4-20250514", "mini-SWE-agent", "claude-sonnet-4-20250514"),
@@ -72,11 +77,18 @@ def traj_keys_for(iid, traj_keys, trajs_prefix):
 
 
 def main():
-    rng = random.Random(SEED)
-    manifest = []
+    keep = {p.split("/", 1)[1] for p, _, _ in SUBMISSIONS}
+    old = []
+    if (OUT / "pilot20_manifest.jsonl").exists():
+        old = [json.loads(l) for l in open(OUT / "pilot20_manifest.jsonl")]
+    manifest = [r for r in old if r["submission"] in keep]
     for prefix, framework, model in SUBMISSIONS:
         sub = prefix.split("/", 1)[1]
         print(f"\n== {sub}")
+        if any(r["submission"] == sub for r in manifest):
+            print("   already in the manifest, keeping those tasks")
+            continue
+        rng = random.Random(f"{SEED}:{sub}")
         logs_prefix, trajs_prefix = prefix + "/logs/", prefix + "/trajs/"
         log_keys = list_keys(logs_prefix)
         traj_keys = list_keys(trajs_prefix)
@@ -129,9 +141,16 @@ def main():
             print(f"   got {iid:40s} resolved={resolved}  ({len(files)} files)")
         if any(need.values()):
             print(f"   !! could not fill quota, still need {need}")
+    order = {p.split("/", 1)[1]: i for i, (p, _, _) in enumerate(SUBMISSIONS)}
+    manifest.sort(key=lambda r: order[r["submission"]])
     with open(OUT / "pilot20_manifest.jsonl", "w") as f:
         for row in manifest:
             f.write(json.dumps(row) + "\n")
+    raw = OUT / "raw"
+    with open(OUT / "pilot20_sha256.txt", "w") as f:
+        for rel in sorted(p for r in manifest for p in r["files"]):
+            path = OUT / rel
+            f.write(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(raw)}\n")
     print(f"\nDone: {len(manifest)} tasks. Manifest: {OUT / 'pilot20_manifest.jsonl'}")
     return 0 if len(manifest) == 20 else 1
 
