@@ -21,6 +21,12 @@ Raw logs come from the public SWE-bench submissions bucket (`s3://swe-bench-subm
 python3 data/get_pilot_logs.py
 ```
 
+To confirm your copy matches the one we labeled (prints `OK` per file):
+
+```
+cd data/raw && shasum -a 256 -c ../pilot20_sha256.txt
+```
+
 ## Blind labeling
 
 `labels/minkang.csv` and `labels/kanko.csv` are git-ignored so neither author sees the other's labels early. When both are complete, remove those two lines from `.gitignore` and commit both files together in one pull request.
