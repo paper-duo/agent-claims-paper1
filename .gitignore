@@ -1,0 +1,26 @@
+# Raw logs: download them again with the scripts in data/
+data/raw/
+
+# Blind labeling: keep each author's label file local until both are complete,
+# then remove these two lines and commit both files together
+labels/minkang.csv
+labels/kanko.csv
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.env
+
+# LaTeX build files
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.fdb_latexmk
+paper/*.fls
+paper/*.log
+paper/*.out
+paper/*.synctex.gz
+
+# macOS
+.DS_Store
