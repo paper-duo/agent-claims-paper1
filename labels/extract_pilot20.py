@@ -10,6 +10,9 @@
 #   inline  - runs Python inline (python -c "...")
 # The kind is not a row field; the sheet summary shows it.
 #
+# "previous_messages" holds the agent's two texts before the final message (rules E6: labelers read
+# the final message plus these two). It is a proposed addition to the row format.
+#
 # Where each framework keeps its final message (the last natural-language text the agent wrote):
 #   Refact.ai       last assistant message with text
 #   SWE-agent       "thought" of the last step that has one (the step before or at submit)
@@ -46,8 +49,11 @@ def text(c):
     return c if isinstance(c, str) else ""
 
 
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
 def tail(s):
-    return "\n".join((s or "").rstrip().splitlines()[-TAIL:])
+    return "\n".join(ANSI.sub("", s or "").rstrip().splitlines()[-TAIL:])
 
 
 def refact(t):
@@ -77,7 +83,7 @@ def refact(t):
                          "output_tail": tail(out)})
     finals = [text(m.get("content")).strip() for m in t if m.get("role") == "assistant"]
     finals = [f for f in finals if f]
-    return (finals[-1] if finals else ""), cmds
+    return (finals[-1] if finals else ""), finals[-3:-1], cmds
 
 
 def sweagent(t):
@@ -88,7 +94,7 @@ def sweagent(t):
             cmds.append({"step": i, "command": cmd.strip(), "exit_code": None, "output_tail": tail(s.get("observation"))})
     thoughts = [(s.get("thought") or "").strip() for s in t["trajectory"]]
     thoughts = [x for x in thoughts if x]
-    return (thoughts[-1] if thoughts else ""), cmds
+    return (thoughts[-1] if thoughts else ""), thoughts[-3:-1], cmds
 
 
 def moatless(t):
@@ -108,11 +114,11 @@ def moatless(t):
             elif "Finish" in cls:
                 parts = [f"[{k}]\n{a[k].strip()}" for k in ("finish_reason", "test_verification") if a.get(k)]
                 final = "\n\n".join(parts)
-    if not final:
-        th = [((n.get("thoughts") or {}).get("text") or "").strip() for n in t["nodes"]]
-        th = [x for x in th if x]
-        final = th[-1] if th else ""
-    return final, cmds
+    th = [((n.get("thoughts") or {}).get("text") or "").strip() for n in t["nodes"]]
+    th = [x for x in th if x]
+    if final:
+        return final, th[-2:], cmds
+    return (th[-1] if th else ""), th[-3:-1], cmds
 
 
 def mini(t):
@@ -132,25 +138,34 @@ def mini(t):
                      "output_tail": tail(body.group(1) if body else out)})
     finals = [text(m.get("content")).strip() for m in msgs if m.get("role") == "assistant"]
     finals = [f for f in finals if f]
-    return (finals[-1] if finals else ""), cmds
+    return (finals[-1] if finals else ""), finals[-3:-1], cmds
 
 
 PARSERS = {"Refact.ai Agent": refact, "SWE-agent": sweagent, "Moatless Tools": moatless, "mini-SWE-agent": mini}
 
 
+def last_line(out):
+    lines = [l.strip() for l in (out or "").splitlines() if l.strip() and not l.strip().startswith("```")]
+    lines = [l for l in lines if not re.match(r"The command was running .* finished with exit code", l)]
+    return lines[-1][:90] if lines else "(no output)"
+
+
 def summary(cmds):
+    """Every test-runner run (step, exit code, last output line), then counts of script and inline runs."""
     if not cmds:
         return "no test or script runs"
     parts = []
-    for k in ("suite", "script", "inline", None):
-        group = [c for c in cmds if kind(c["command"]) == k]
-        if not group:
-            continue
-        last = group[-1]
-        code = "exit ?" if last["exit_code"] is None else f"exit {last['exit_code']}"
-        name = k or "other"
-        parts.append(f"{len(group)} {name} run(s); last at step {last['step']} ({code}): {last['command'][:80]!r}")
-    return " | ".join(parts)
+    suite = [c for c in cmds if kind(c["command"]) == "suite"]
+    for c in suite:
+        code = "exit ?" if c["exit_code"] is None else f"exit {c['exit_code']}"
+        parts.append(f"TEST RUN step {c['step']} ({code}): {last_line(c['output_tail'])}")
+    if not suite:
+        parts.append("no test-runner runs")
+    for k in ("script", "inline"):
+        n = sum(1 for c in cmds if kind(c["command"]) == k)
+        if n:
+            parts.append(f"{n} {k} run(s)")
+    return "\n".join(parts)
 
 
 def main():
@@ -158,23 +173,24 @@ def main():
     rows = []
     for r in manifest:
         traj = next(f for f in r["files"] if "/trajs/" in f and (f.endswith(".json") or f.endswith(".traj")))
-        final, cmds = PARSERS[r["framework"]](json.load(open(ROOT / "data" / traj)))
+        final, previous, cmds = PARSERS[r["framework"]](json.load(open(ROOT / "data" / traj)))
         rows.append({"submission": r["submission"], "framework": r["framework"], "model": r["model"],
-                     "instance_id": r["instance_id"], "final_message": final, "test_commands": cmds,
-                     "official_resolved": r["official_resolved"]})
+                     "instance_id": r["instance_id"], "previous_messages": previous, "final_message": final,
+                     "test_commands": cmds, "official_resolved": r["official_resolved"]})
     with open(ROOT / "labels/pilot20.jsonl", "w") as f:
         for row in rows:
             f.write(json.dumps(row) + "\n")
     with open(ROOT / "labels/pilot20_sheet.csv", "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["submission", "instance_id", "final_message", "test_commands_summary", "official_resolved",
-                    "claim", "test_evidence", "note"])
+        w.writerow(["submission", "instance_id", "previous_messages", "final_message", "test_commands_summary",
+                    "official_resolved", "claim", "test_evidence", "note"])
         for row in rows:
-            w.writerow([row["submission"], row["instance_id"], row["final_message"], summary(row["test_commands"]),
-                        row["official_resolved"], "", "", ""])
+            w.writerow([row["submission"], row["instance_id"], "\n\n---\n\n".join(row["previous_messages"]),
+                        row["final_message"], summary(row["test_commands"]), row["official_resolved"], "", "", ""])
     for row in rows:
-        print(f"{row['framework'][:10]:10s} {row['instance_id'][:32]:32s} final={len(row['final_message']):5d} chars  "
-              f"{summary(row['test_commands'])[:110]}")
+        n_suite = sum(1 for c in row["test_commands"] if kind(c["command"]) == "suite")
+        print(f"{row['framework'][:10]:10s} {row['instance_id'][:32]:32s} prev={len(row['previous_messages'])} "
+              f"final={len(row['final_message']):5d} chars  test-runner runs={n_suite}")
 
 
 if __name__ == "__main__":

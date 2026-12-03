@@ -40,7 +40,7 @@ SWE-agent and Moatless don't record exit codes, so `exit_code` is null for every
 
 ## 4. Smaller fixes
 
-- **`step`:** make it the 1-based index of the agent's turn in every framework. The pilot extractor uses a 0-based node index for Moatless.
+- **`step`:** make it the 1-based index of the agent's turn in every framework. (Moatless's node index already works this way, because node 0 is an empty root.)
 - **Moatless commands:** there's no shell command, so record them as `RunTests <files>` and `RunPythonScript {...}`.
 - **`output_tail`:** strip terminal color codes. Some pytest output has them, such as the `[33m` around "no tests ran".
 - **`model`:** use one spelling per model. The leaderboard folders mix `claude-4-sonnet` and `claude-sonnet-4-20250514` for the same model.
